@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
 Professional AI Translator Telegram Bot
-Supports translation between all world languages with auto-detection.
+Supports text and voice translation between all world languages with auto-detection.
 Primary languages: Arabic, English, Russian
 """
 
+import io
 import os
 import re
 import logging
@@ -36,18 +37,20 @@ TARGET_LANGUAGE_PATTERNS = [
 HELP_TEXT = """
 🌐 *AI Professional Translator*
 
-I translate between all world languages using advanced AI.
+I translate text and voice messages between all world languages using advanced AI.
 
-*How to use:*
-
-Specify a target language:
+*Text — specify a target language:*
 • `To English: مرحبا`
 • `إلى العربية: Hello world`
 • `На русский: Good morning`
 • `To Spanish: こんにちは`
 • `To French: مرحبا كيف حالك`
 
-Or just send any text — I'll auto-detect the language and translate it intelligently.
+*Text — auto-detect:*
+Just send any text and I'll detect the language and translate it intelligently.
+
+*Voice messages:*
+Send a voice message in any language — I'll transcribe it and translate it automatically.
 
 *Primary languages:* Arabic 🇸🇦 · English 🇬🇧 · Russian 🇷🇺
 *Also supports:* Spanish, French, German, Chinese, Japanese, Korean, Italian, Portuguese, Turkish, Hindi, and 100+ more.
@@ -61,13 +64,14 @@ START_TEXT = """
 
 I'm your professional translation assistant powered by AI.
 
-Send me any text and I'll translate it instantly. Specify a target language like:
-
+*Send text* with a target language:
 • `To English: مرحبا`
 • `إلى العربية: Hello`
 • `На русский: Good morning`
 
 Or just send any text and I'll auto-detect and translate it.
+
+*Send a voice message* in any language — I'll transcribe and translate it for you.
 
 Type /help for full instructions.
 """
@@ -90,6 +94,22 @@ def parse_translation_request(text: str):
                 return lang_part, content
 
     return None, text
+
+
+def transcribe_audio(audio_bytes: bytes) -> str:
+    """
+    Transcribe audio using OpenAI Whisper. Returns the transcribed text.
+    Telegram voice messages are OGG/Opus format, supported by Whisper.
+    """
+    audio_buffer = io.BytesIO(audio_bytes)
+    audio_buffer.name = "voice.ogg"
+
+    result = client.audio.transcriptions.create(
+        model="whisper-1",
+        file=audio_buffer,
+        response_format="json",
+    )
+    return result.text.strip()
 
 
 def translate_text(target_language, text: str) -> str:
@@ -165,13 +185,45 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     try:
         target_language, text_to_translate = parse_translation_request(user_text)
         translation = translate_text(target_language, text_to_translate)
-
         await update.message.reply_text(translation)
 
     except Exception as e:
         logger.error(f"Translation error: {e}")
         await update.message.reply_text(
             "Sorry, an error occurred while processing your translation. Please try again."
+        )
+
+
+async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await context.bot.send_chat_action(
+        chat_id=update.effective_chat.id,
+        action="typing"
+    )
+
+    try:
+        voice = update.message.voice
+        tg_file = await context.bot.get_file(voice.file_id)
+        audio_bytes = await tg_file.download_as_bytearray()
+
+        transcribed = transcribe_audio(bytes(audio_bytes))
+
+        if not transcribed:
+            await update.message.reply_text(
+                "Could not transcribe the voice message. Please speak clearly and try again."
+            )
+            return
+
+        logger.info(f"Transcribed voice: {transcribed!r}")
+
+        translation = translate_text(None, transcribed)
+
+        reply = f"🎙 {transcribed}\n\n{translation}"
+        await update.message.reply_text(reply)
+
+    except Exception as e:
+        logger.error(f"Voice translation error: {e}")
+        await update.message.reply_text(
+            "Sorry, an error occurred while processing your voice message. Please try again."
         )
 
 
@@ -191,6 +243,7 @@ def main() -> None:
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.VOICE, handle_voice))
 
     logger.info("Bot is running. Press Ctrl+C to stop.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
