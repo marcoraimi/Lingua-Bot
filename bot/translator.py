@@ -5,12 +5,13 @@ Supports text and voice translation between all world languages.
 Primary languages: Arabic, English, Russian
 """
 
+import asyncio
 import io
 import os
 import re
 import logging
 from datetime import datetime
-from openai import OpenAI
+from openai import AsyncOpenAI
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 
@@ -24,7 +25,7 @@ TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 OPENAI_BASE_URL = os.environ["AI_INTEGRATIONS_OPENAI_BASE_URL"]
 OPENAI_API_KEY = os.environ["AI_INTEGRATIONS_OPENAI_API_KEY"]
 
-client = OpenAI(api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL)
+client = AsyncOpenAI(api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL)
 
 # Per-user state
 user_language_prefs: dict[int, str] = {}
@@ -332,11 +333,11 @@ def save_history(user_id: int, source: str, translation: str, target_lang: str) 
 # AI calls
 # ---------------------------------------------------------------------------
 
-def transcribe_audio(audio_bytes: bytes) -> str:
+async def transcribe_audio(audio_bytes: bytes) -> str:
     """Transcribe OGG/Opus audio from Telegram using OpenAI Whisper."""
     buf = io.BytesIO(audio_bytes)
     buf.name = "voice.ogg"
-    result = client.audio.transcriptions.create(
+    result = await client.audio.transcriptions.create(
         model="whisper-1",
         file=buf,
         response_format="json",
@@ -344,41 +345,25 @@ def transcribe_audio(audio_bytes: bytes) -> str:
     return result.text.strip()
 
 
-def translate_text(target_language: str | None, text: str) -> str:
+async def translate_text(target_language: str | None, text: str) -> str:
     """
-    Translate clean source text using OpenAI.
-    Returns only the final translated text — no labels, no headers.
+    Translate clean source text. Returns only the final translated text.
     """
     if target_language:
         system_prompt = (
-            "You are a silent professional translator.\n"
-            "The user sends you a SOURCE TEXT.\n"
-            f"Translate it into {target_language}.\n\n"
-            "Output ONLY the translated text — nothing else.\n"
-            "Hard rules:\n"
-            "• No labels, headers, or language names.\n"
-            "• No 'Detected:', no 'Translation:', no preamble.\n"
-            "• Do not repeat the source text.\n"
-            "• Output must be copy-ready for the end user."
+            f"You are a professional translator. Translate the text to {target_language}. "
+            "Output ONLY the translation — no labels, no preamble, no explanation."
         )
     else:
         system_prompt = (
-            "You are a silent professional translator.\n"
-            "The user sends you a SOURCE TEXT.\n"
-            "1. Detect its language.\n"
-            "2. If it is NOT English → translate to English.\n"
-            "   If it IS English → translate to Arabic.\n\n"
-            "Output ONLY the translated text — nothing else.\n"
-            "Hard rules:\n"
-            "• No labels, headers, or language names.\n"
-            "• No 'Detected:', no 'Translation:', no preamble.\n"
-            "• Do not repeat the source text.\n"
-            "• Output must be copy-ready for the end user."
+            "You are a professional translator. "
+            "If the text is NOT English → translate to English. If it IS English → translate to Arabic. "
+            "Output ONLY the translation — no labels, no preamble, no explanation."
         )
 
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model="gpt-5-mini",
-        max_completion_tokens=2048,
+        max_completion_tokens=512,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": text},
@@ -387,69 +372,28 @@ def translate_text(target_language: str | None, text: str) -> str:
     return response.choices[0].message.content.strip()
 
 
-def translate_smart(user_pref_lang: str | None, raw_message: str) -> str:
+async def translate_smart(user_pref_lang: str | None, raw_message: str) -> str:
     """
-    Smart intent-aware translation for casual natural language messages.
-    Understands phrasing like:
-      Arabic:  "مرحبا ترجمها روسي", "كيف حالك بالانجليزي", "قولها بالروسي"
-      English: "Say this in French: Hello", "how do you say good morning in Arabic"
-      Russian: "переведи на арабский: доброе утро", "Как это по-английски"
-    Extracts the actual text to translate, infers the target language, and translates —
-    all in a single LLM call.
+    Intent-aware translation for casual natural language messages.
+    Extracts the text, infers the target language, and translates in one LLM call.
     """
     if user_pref_lang:
-        fallback_rule = (
-            f"The user's preferred target language is {user_pref_lang}. "
-            f"If no specific target language is mentioned in the message, translate to {user_pref_lang}."
-        )
+        fallback = f"Default target language: {user_pref_lang} (use it when no target is stated)."
     else:
-        fallback_rule = (
-            "The user has no preferred language. "
-            "If no target language is mentioned, translate non-English text to English "
-            "and English text to Arabic."
-        )
+        fallback = "If no target language is stated: non-English → English, English → Arabic."
 
-    system_prompt = f"""You are a smart professional translation assistant inside a Telegram bot.
+    system_prompt = (
+        f"You are a professional translator in a Telegram bot. {fallback}\n\n"
+        "The message may be a casual translation request (e.g. 'مرحبا ترجمها روسي', "
+        "'كيف حالك بالانجليزي', 'Say this in French: Hello', 'переведи на арабский: спасибо') "
+        "or plain text to translate.\n"
+        "For casual requests: strip instruction words, extract the source text, identify the target.\n"
+        "Output ONLY the final translation — no labels, no preamble, no instruction words."
+    )
 
-{fallback_rule}
-
-The user's message may be one of two types:
-
-TYPE A — Casual translation request (instruction mixed with text):
-The user asks you to translate something using natural phrasing.
-Examples:
-  "مرحبا ترجمها روسي"           →  translate "مرحبا" to Russian
-  "كيف حالك بالانجليزي"          →  translate "كيف حالك" to English
-  "قولها بالروسي: صباح الخير"    →  translate "صباح الخير" to Russian
-  "ترجم للعربي: Good morning"    →  translate "Good morning" to Arabic
-  "ترجمها عربي"                  →  translate the embedded text to Arabic
-  "Say this in French: Hello"    →  translate "Hello" to French
-  "How do you say good morning in Arabic"  →  translate "good morning" to Arabic
-  "переведи на арабский: спасибо"  →  translate "спасибо" to Arabic
-  "Как это будет по-английски: доброе утро"  →  translate "доброе утро" to English
-  "Как по-русски hello"          →  translate "hello" to Russian
-
-In this case:
-  1. Strip all instruction words (ترجمها، قولها، بالـ، translate، say in، переведи، как по-X, etc.)
-  2. Extract the actual source text the user wants translated
-  3. Identify the target language from the phrasing
-
-TYPE B — Plain text (no instruction):
-The user just sends text with no translation instruction.
-Apply the fallback rule above.
-
-Output ONLY the final translated text — nothing else.
-
-Hard rules:
-• No labels, language names, or headers.
-• No "Detected:", no "Translation:", no preamble.
-• Never include instruction words (ترجمها, translate, say in, etc.) in the output.
-• Never repeat the raw original message.
-• Output must be copy-ready for the end user."""
-
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model="gpt-5-mini",
-        max_completion_tokens=2048,
+        max_completion_tokens=512,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": raw_message},
@@ -458,29 +402,20 @@ Hard rules:
     return response.choices[0].message.content.strip()
 
 
-def translate_smart_forced(target_lang: str, raw_message: str) -> str:
+async def translate_smart_forced(target_lang: str, raw_message: str) -> str:
     """
-    Re-translate a raw/casual message to a forced target language.
-    Strips any intent/instruction words from the original message and translates
-    only the meaningful content. Used for inline button re-translation.
+    Re-translate a raw/casual message to a forced target language (used by inline buttons).
+    Strips instruction words and translates only the meaningful content.
     """
     system_prompt = (
-        f"You are a silent professional translator.\n"
-        f"The user previously sent a message that may contain casual translation instruction words "
-        f"(e.g. ترجمها، قولها، بالإنجليزي، translate، say in، переведи, etc.).\n"
-        f"Your job:\n"
-        f"1. Extract ONLY the meaningful content — strip all instruction words.\n"
-        f"2. Translate that content into {target_lang}.\n\n"
-        f"Output ONLY the final translated text — nothing else.\n"
-        f"Hard rules:\n"
-        f"• No labels, language names, or headers.\n"
-        f"• No 'Detected:', no 'Translation:', no preamble.\n"
-        f"• Never include instruction words in the output.\n"
-        f"• Output must be copy-ready for the end user."
+        f"You are a professional translator. The message may contain casual instruction words "
+        f"(ترجمها, بالانجليزي, translate, say in, переведи, etc.). "
+        f"Strip them, extract the meaningful content, and translate it to {target_lang}. "
+        "Output ONLY the final translation — no labels, no preamble."
     )
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model="gpt-5-mini",
-        max_completion_tokens=2048,
+        max_completion_tokens=512,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": raw_message},
@@ -589,20 +524,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     lang = get_lang(update)
     user_id = get_user_id(update)
 
-    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    asyncio.create_task(
+        context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    )
 
     try:
         explicit_target, text_to_translate = parse_translation_request(user_text)
 
         if explicit_target:
-            # Structured request: "To English: مرحبا" — source text already extracted
-            translation = translate_text(explicit_target, text_to_translate)
+            translation = await translate_text(explicit_target, text_to_translate)
             save_history(user_id, text_to_translate, translation, explicit_target)
             user_last_source[user_id] = {"text": text_to_translate, "clean": True}
         else:
-            # Casual or plain text: let AI detect intent, extract text, and translate
             user_pref = user_language_prefs.get(user_id)
-            translation = translate_smart(user_pref, user_text)
+            translation = await translate_smart(user_pref, user_text)
             save_history(user_id, user_text, translation, user_pref)
             user_last_source[user_id] = {"text": user_text, "clean": False}
 
@@ -617,13 +552,15 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     lang = get_lang(update)
     user_id = get_user_id(update)
 
-    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    asyncio.create_task(
+        context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    )
 
     try:
         tg_file = await context.bot.get_file(update.message.voice.file_id)
         audio_bytes = bytes(await tg_file.download_as_bytearray())
 
-        transcribed = transcribe_audio(audio_bytes)
+        transcribed = await transcribe_audio(audio_bytes)
 
         if not transcribed:
             await update.message.reply_text(ERROR_MESSAGES[lang]["no_transcript"])
@@ -632,7 +569,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         logger.info(f"Voice transcribed for user {user_id}: {transcribed!r}")
 
         target_language = user_language_prefs.get(user_id)
-        translation = translate_text(target_language, transcribed)
+        translation = await translate_text(target_language, transcribed)
         save_history(user_id, transcribed, translation, target_language)
         user_last_source[user_id] = {"text": transcribed, "clean": True}
 
@@ -674,9 +611,9 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         is_clean = stored["clean"]
 
         if is_clean:
-            translation = translate_text(target_lang, source_text)
+            translation = await translate_text(target_lang, source_text)
         else:
-            translation = translate_smart_forced(target_lang, source_text)
+            translation = await translate_smart_forced(target_lang, source_text)
 
         save_history(user_id, source_text, translation, target_lang)
 
