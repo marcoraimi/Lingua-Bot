@@ -1,45 +1,53 @@
-# [Project name]
+# AI Translator Telegram Bot
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A professional AI-powered Telegram bot that translates between all world languages using OpenAI.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `python bot/translator.py` — run the Telegram bot (managed via "Telegram Translator Bot" workflow)
+- Required env secrets: `TELEGRAM_BOT_TOKEN`, `AI_INTEGRATIONS_OPENAI_BASE_URL`, `AI_INTEGRATIONS_OPENAI_API_KEY`
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- Python 3.11
+- python-telegram-bot >= 21.0 (async polling)
+- OpenAI SDK (via Replit AI Integrations proxy — no user API key needed)
+- pnpm workspaces (Node 24, TypeScript 5.9) for the API server scaffold
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `bot/translator.py` — main bot entrypoint (all logic in one file)
+- `bot/requirements.txt` — Python dependencies
+- `artifacts/api-server/` — Express API server (scaffold, unused by bot)
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- Bot uses OpenAI via Replit AI Integrations (`AI_INTEGRATIONS_OPENAI_BASE_URL` + `AI_INTEGRATIONS_OPENAI_API_KEY`) — no user OpenAI key required
+- Regex-based parser handles Arabic (`إلى`), Russian (`На`), and English (`To`) target-language prefixes before falling back to auto-detect
+- Auto-detect mode: non-English → translate to English; English → translate to Arabic
+- `gpt-5-mini` model used for cost-effective, high-quality translation at volume
+- Extended HTTPX timeouts (30s) to handle Replit network latency to Telegram API
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+- `/start` — welcome message with usage examples
+- `/help` — full instructions with supported language examples
+- Explicit target: `To English: مرحبا` / `إلى العربية: Hello` / `На русский: Good morning`
+- Auto-detect: send any text, bot detects language and translates intelligently
+- Supports 100+ world languages; primary: Arabic, English, Russian
 
 ## User preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+- Keep code simple and production-ready in a single file
+- Use python-telegram-bot + OpenAI
+- Professional clean reply format
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- Bot runs as a console workflow ("Telegram Translator Bot"), not a web server — no port needed
+- Restart the workflow after any code changes to `bot/translator.py`
+- `AI_INTEGRATIONS_OPENAI_API_KEY` is a proxy dummy key — do not replace it
 
 ## Pointers
 
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- See the `pnpm-workspace` skill for workspace structure details
