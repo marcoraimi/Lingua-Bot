@@ -11,8 +11,8 @@ import re
 import logging
 from datetime import datetime
 from openai import OpenAI
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -29,8 +29,27 @@ client = OpenAI(api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL)
 # Per-user state
 user_language_prefs: dict[int, str] = {}
 user_history: dict[int, list[dict]] = {}
+# Stores last source text for re-translation via inline buttons
+# Value: {"text": str, "clean": bool}
+# clean=True  → already extracted text (explicit regex / voice) → use translate_text
+# clean=False → raw casual message (may contain intent words) → use translate_smart_forced
+user_last_source: dict[int, dict] = {}
 
 MAX_HISTORY = 5
+
+QUICK_LANGS = [
+    ("🇸🇦", "Arabic"),
+    ("🇬🇧", "English"),
+    ("🇷🇺", "Russian"),
+]
+
+
+def quick_translate_keyboard() -> InlineKeyboardMarkup:
+    """Three flag buttons for instant re-translation."""
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(f"{flag} {lang}", callback_data=f"rt:{lang}")
+        for flag, lang in QUICK_LANGS
+    ]])
 
 # ---------------------------------------------------------------------------
 # Multilingual UI strings
@@ -447,6 +466,38 @@ Hard rules:
     return response.choices[0].message.content.strip()
 
 
+def translate_smart_forced(target_lang: str, raw_message: str) -> str:
+    """
+    Re-translate a raw/casual message to a forced target language.
+    Strips any intent/instruction words from the original message and translates
+    only the meaningful content. Used for inline button re-translation.
+    """
+    system_prompt = (
+        f"You are a silent professional translator.\n"
+        f"The user previously sent a message that may contain casual translation instruction words "
+        f"(e.g. ترجمها، قولها، بالإنجليزي، translate، say in، переведи, etc.).\n"
+        f"Your job:\n"
+        f"1. Extract ONLY the meaningful content — strip all instruction words.\n"
+        f"2. Translate that content into {target_lang}.\n\n"
+        f"Output EXACTLY two lines — nothing else:\n"
+        f"Detected: [source language name in English]\n"
+        f"{target_lang}: [translation]\n\n"
+        f"Hard rules:\n"
+        f"• No preamble, explanation, or commentary.\n"
+        f"• Never include instruction words in the output.\n"
+        f"• Only the two lines above."
+    )
+    response = client.chat.completions.create(
+        model="gpt-5-mini",
+        max_completion_tokens=2048,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": raw_message},
+        ],
+    )
+    return response.choices[0].message.content.strip()
+
+
 # ---------------------------------------------------------------------------
 # Command handlers
 # ---------------------------------------------------------------------------
@@ -556,13 +607,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             # Structured request: "To English: مرحبا" — source text already extracted
             translation = translate_text(explicit_target, text_to_translate)
             save_history(user_id, text_to_translate, translation, explicit_target)
+            user_last_source[user_id] = {"text": text_to_translate, "clean": True}
         else:
             # Casual or plain text: let AI detect intent, extract text, and translate
             user_pref = user_language_prefs.get(user_id)
             translation = translate_smart(user_pref, user_text)
             save_history(user_id, user_text, translation, user_pref)
+            user_last_source[user_id] = {"text": user_text, "clean": False}
 
-        await update.message.reply_text(translation)
+        await update.message.reply_text(translation, reply_markup=quick_translate_keyboard())
 
     except Exception as e:
         logger.error(f"Translation error for user {user_id}: {e}")
@@ -590,13 +643,70 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         target_language = user_language_prefs.get(user_id)
         translation = translate_text(target_language, transcribed)
         save_history(user_id, transcribed, translation, target_language)
+        user_last_source[user_id] = {"text": transcribed, "clean": True}
 
         reply = f"🎙 {transcribed}\n\n{translation}"
-        await update.message.reply_text(reply)
+        await update.message.reply_text(reply, reply_markup=quick_translate_keyboard())
 
     except Exception as e:
         logger.error(f"Voice error for user {user_id}: {e}")
         await update.message.reply_text(ERROR_MESSAGES[lang]["voice"])
+
+
+async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle inline button taps — re-translate last source into the tapped language."""
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    lang = (query.from_user.language_code or "en").split("-")[0].lower()
+    if lang not in ("ar", "ru"):
+        lang = "en"
+
+    if not query.data or not query.data.startswith("rt:"):
+        return
+
+    target_lang = query.data[3:]  # e.g. "Arabic", "English", "Russian"
+    stored = user_last_source.get(user_id)
+
+    if not stored:
+        no_source = {
+            "ar": "لا يوجد نص سابق للترجمة. أرسل رسالة أولاً.",
+            "ru": "Нет предыдущего текста для перевода. Сначала отправьте сообщение.",
+            "en": "No previous text to translate. Send a message first.",
+        }
+        await query.answer(no_source[lang], show_alert=True)
+        return
+
+    try:
+        source_text = stored["text"]
+        is_clean = stored["clean"]
+
+        if is_clean:
+            translation = translate_text(target_lang, source_text)
+        else:
+            translation = translate_smart_forced(target_lang, source_text)
+
+        save_history(user_id, source_text, translation, target_lang)
+
+        # If this was a voice message reply, preserve the transcription header
+        original_text = query.message.text or ""
+        if original_text.startswith("🎙"):
+            first_line = original_text.split("\n")[0]
+            new_text = f"{first_line}\n\n{translation}"
+        else:
+            new_text = translation
+
+        await query.edit_message_text(new_text, reply_markup=quick_translate_keyboard())
+
+    except Exception as e:
+        logger.error(f"Callback re-translation error for user {user_id}: {e}")
+        err = {
+            "ar": "حدث خطأ. الرجاء المحاولة مجدداً.",
+            "ru": "Произошла ошибка. Попробуйте снова.",
+            "en": "Something went wrong. Please try again.",
+        }
+        await query.answer(err[lang], show_alert=True)
 
 
 # ---------------------------------------------------------------------------
@@ -620,6 +730,7 @@ def main() -> None:
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("language", language_command))
     app.add_handler(CommandHandler("history", history_command))
+    app.add_handler(CallbackQueryHandler(handle_callback_query, pattern=r"^rt:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_handler(MessageHandler(filters.VOICE, handle_voice))
 
