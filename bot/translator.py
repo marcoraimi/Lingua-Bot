@@ -95,24 +95,39 @@ def parse_translation_request(text: str):
 def translate_text(target_language, text: str) -> str:
     """
     Use OpenAI to translate text. If target_language is None, auto-detect and translate.
+    Always returns a clean, structured output — never echoes instructions.
     """
     if target_language:
         system_prompt = (
-            "You are a professional translator. "
-            "Translate the given text accurately and naturally into the specified target language. "
-            "Preserve the tone, formality, and meaning of the original. "
-            "Return ONLY the translated text — no explanations, no notes, no extra formatting."
+            "You are a silent professional translator. "
+            "The user will give you a SOURCE TEXT and a TARGET LANGUAGE. "
+            "Your job is to output ONLY the following two lines — nothing else:\n\n"
+            "Detected: [name of the source language]\n"
+            f"{target_language}: [the translation into {target_language}]\n\n"
+            "Rules you must never break:\n"
+            "- Do NOT include any explanation, commentary, or preamble.\n"
+            "- Do NOT repeat the source text.\n"
+            "- Do NOT output anything other than the two lines above.\n"
+            "- Do NOT include phrases like 'Here is', 'Translation:', 'Sure', 'Certainly'.\n"
+            "- The translation must be natural, accurate, and final — ready to hand to a reader."
         )
-        user_prompt = f"Translate the following text to {target_language}:\n\n{text}"
+        user_prompt = text
     else:
         system_prompt = (
-            "You are a professional translator. "
-            "First detect the language of the given text. "
-            "If it is NOT in English, translate it to English. "
-            "If it IS in English, translate it to Arabic. "
-            "Return your response in this exact format:\n"
-            "Detected: [language name]\n"
-            "Translation:\n[translated text]"
+            "You are a silent professional translator. "
+            "The user will give you a SOURCE TEXT. "
+            "Detect the source language. "
+            "If it is NOT English, translate it to English. "
+            "If it IS English, translate it to Arabic. "
+            "Output ONLY the following two lines — nothing else:\n\n"
+            "Detected: [name of the source language]\n"
+            "[target language name]: [the translation]\n\n"
+            "Rules you must never break:\n"
+            "- Do NOT include any explanation, commentary, or preamble.\n"
+            "- Do NOT repeat the source text.\n"
+            "- Do NOT output anything other than the two lines above.\n"
+            "- Do NOT include phrases like 'Here is', 'Translation:', 'Sure', 'Certainly'.\n"
+            "- The translation must be natural, accurate, and final — ready to hand to a reader."
         )
         user_prompt = text
 
@@ -151,12 +166,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         target_language, text_to_translate = parse_translation_request(user_text)
         translation = translate_text(target_language, text_to_translate)
 
-        if target_language:
-            reply = f"🌐 *Translation to {target_language}*\n\n{translation}"
-        else:
-            reply = translation
-
-        await update.message.reply_text(reply, parse_mode="Markdown")
+        await update.message.reply_text(translation)
 
     except Exception as e:
         logger.error(f"Translation error: {e}")
