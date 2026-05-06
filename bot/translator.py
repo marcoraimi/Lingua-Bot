@@ -347,23 +347,19 @@ def transcribe_audio(audio_bytes: bytes) -> str:
 def translate_text(target_language: str | None, text: str) -> str:
     """
     Translate clean source text using OpenAI.
-    Used when the source text is already extracted (explicit regex match or voice transcription).
-    Output is always exactly two lines:
-        Detected: <source language>
-        <Target>: <translation>
+    Returns only the final translated text — no labels, no headers.
     """
     if target_language:
         system_prompt = (
             "You are a silent professional translator.\n"
             "The user sends you a SOURCE TEXT.\n"
-            "Output EXACTLY two lines — nothing else:\n\n"
-            "Detected: [source language name in English]\n"
-            f"{target_language}: [translation into {target_language}]\n\n"
+            f"Translate it into {target_language}.\n\n"
+            "Output ONLY the translated text — nothing else.\n"
             "Hard rules:\n"
-            "• No preamble, explanation, or commentary.\n"
+            "• No labels, headers, or language names.\n"
+            "• No 'Detected:', no 'Translation:', no preamble.\n"
             "• Do not repeat the source text.\n"
-            "• Do not add any extra lines.\n"
-            "• The translation must be natural, accurate, and reader-ready."
+            "• Output must be copy-ready for the end user."
         )
     else:
         system_prompt = (
@@ -371,15 +367,13 @@ def translate_text(target_language: str | None, text: str) -> str:
             "The user sends you a SOURCE TEXT.\n"
             "1. Detect its language.\n"
             "2. If it is NOT English → translate to English.\n"
-            "   If it IS English → translate to Arabic.\n"
-            "Output EXACTLY two lines — nothing else:\n\n"
-            "Detected: [source language name in English]\n"
-            "[target language name in English]: [translation]\n\n"
+            "   If it IS English → translate to Arabic.\n\n"
+            "Output ONLY the translated text — nothing else.\n"
             "Hard rules:\n"
-            "• No preamble, explanation, or commentary.\n"
+            "• No labels, headers, or language names.\n"
+            "• No 'Detected:', no 'Translation:', no preamble.\n"
             "• Do not repeat the source text.\n"
-            "• Do not add any extra lines.\n"
-            "• The translation must be natural, accurate, and reader-ready."
+            "• Output must be copy-ready for the end user."
         )
 
     response = client.chat.completions.create(
@@ -444,16 +438,14 @@ TYPE B — Plain text (no instruction):
 The user just sends text with no translation instruction.
 Apply the fallback rule above.
 
-Output EXACTLY two lines — nothing else:
-Detected: [source language name in English]
-[target language name in English]: [translated text]
+Output ONLY the final translated text — nothing else.
 
 Hard rules:
-• No preamble, explanation, or commentary.
+• No labels, language names, or headers.
+• No "Detected:", no "Translation:", no preamble.
 • Never include instruction words (ترجمها, translate, say in, etc.) in the output.
 • Never repeat the raw original message.
-• Only the two lines above — nothing more, nothing less.
-• The translation must be natural, accurate, and final."""
+• Output must be copy-ready for the end user."""
 
     response = client.chat.completions.create(
         model="gpt-5-mini",
@@ -479,13 +471,12 @@ def translate_smart_forced(target_lang: str, raw_message: str) -> str:
         f"Your job:\n"
         f"1. Extract ONLY the meaningful content — strip all instruction words.\n"
         f"2. Translate that content into {target_lang}.\n\n"
-        f"Output EXACTLY two lines — nothing else:\n"
-        f"Detected: [source language name in English]\n"
-        f"{target_lang}: [translation]\n\n"
+        f"Output ONLY the final translated text — nothing else.\n"
         f"Hard rules:\n"
-        f"• No preamble, explanation, or commentary.\n"
+        f"• No labels, language names, or headers.\n"
+        f"• No 'Detected:', no 'Translation:', no preamble.\n"
         f"• Never include instruction words in the output.\n"
-        f"• Only the two lines above."
+        f"• Output must be copy-ready for the end user."
     )
     response = client.chat.completions.create(
         model="gpt-5-mini",
