@@ -327,7 +327,8 @@ def transcribe_audio(audio_bytes: bytes) -> str:
 
 def translate_text(target_language: str | None, text: str) -> str:
     """
-    Translate text using OpenAI.
+    Translate clean source text using OpenAI.
+    Used when the source text is already extracted (explicit regex match or voice transcription).
     Output is always exactly two lines:
         Detected: <source language>
         <Target>: <translation>
@@ -368,6 +369,79 @@ def translate_text(target_language: str | None, text: str) -> str:
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": text},
+        ],
+    )
+    return response.choices[0].message.content.strip()
+
+
+def translate_smart(user_pref_lang: str | None, raw_message: str) -> str:
+    """
+    Smart intent-aware translation for casual natural language messages.
+    Understands phrasing like:
+      Arabic:  "مرحبا ترجمها روسي", "كيف حالك بالانجليزي", "قولها بالروسي"
+      English: "Say this in French: Hello", "how do you say good morning in Arabic"
+      Russian: "переведи на арабский: доброе утро", "Как это по-английски"
+    Extracts the actual text to translate, infers the target language, and translates —
+    all in a single LLM call.
+    """
+    if user_pref_lang:
+        fallback_rule = (
+            f"The user's preferred target language is {user_pref_lang}. "
+            f"If no specific target language is mentioned in the message, translate to {user_pref_lang}."
+        )
+    else:
+        fallback_rule = (
+            "The user has no preferred language. "
+            "If no target language is mentioned, translate non-English text to English "
+            "and English text to Arabic."
+        )
+
+    system_prompt = f"""You are a smart professional translation assistant inside a Telegram bot.
+
+{fallback_rule}
+
+The user's message may be one of two types:
+
+TYPE A — Casual translation request (instruction mixed with text):
+The user asks you to translate something using natural phrasing.
+Examples:
+  "مرحبا ترجمها روسي"           →  translate "مرحبا" to Russian
+  "كيف حالك بالانجليزي"          →  translate "كيف حالك" to English
+  "قولها بالروسي: صباح الخير"    →  translate "صباح الخير" to Russian
+  "ترجم للعربي: Good morning"    →  translate "Good morning" to Arabic
+  "ترجمها عربي"                  →  translate the embedded text to Arabic
+  "Say this in French: Hello"    →  translate "Hello" to French
+  "How do you say good morning in Arabic"  →  translate "good morning" to Arabic
+  "переведи на арабский: спасибо"  →  translate "спасибо" to Arabic
+  "Как это будет по-английски: доброе утро"  →  translate "доброе утро" to English
+  "Как по-русски hello"          →  translate "hello" to Russian
+
+In this case:
+  1. Strip all instruction words (ترجمها، قولها، بالـ، translate، say in، переведи، как по-X, etc.)
+  2. Extract the actual source text the user wants translated
+  3. Identify the target language from the phrasing
+
+TYPE B — Plain text (no instruction):
+The user just sends text with no translation instruction.
+Apply the fallback rule above.
+
+Output EXACTLY two lines — nothing else:
+Detected: [source language name in English]
+[target language name in English]: [translated text]
+
+Hard rules:
+• No preamble, explanation, or commentary.
+• Never include instruction words (ترجمها, translate, say in, etc.) in the output.
+• Never repeat the raw original message.
+• Only the two lines above — nothing more, nothing less.
+• The translation must be natural, accurate, and final."""
+
+    response = client.chat.completions.create(
+        model="gpt-5-mini",
+        max_completion_tokens=2048,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": raw_message},
         ],
     )
     return response.choices[0].message.content.strip()
@@ -477,10 +551,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     try:
         explicit_target, text_to_translate = parse_translation_request(user_text)
-        target_language = explicit_target or user_language_prefs.get(user_id)
 
-        translation = translate_text(target_language, text_to_translate)
-        save_history(user_id, text_to_translate, translation, target_language)
+        if explicit_target:
+            # Structured request: "To English: مرحبا" — source text already extracted
+            translation = translate_text(explicit_target, text_to_translate)
+            save_history(user_id, text_to_translate, translation, explicit_target)
+        else:
+            # Casual or plain text: let AI detect intent, extract text, and translate
+            user_pref = user_language_prefs.get(user_id)
+            translation = translate_smart(user_pref, user_text)
+            save_history(user_id, user_text, translation, user_pref)
 
         await update.message.reply_text(translation)
 
