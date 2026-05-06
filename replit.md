@@ -1,6 +1,6 @@
 # AI Translator Telegram Bot
 
-A professional AI-powered Telegram bot that translates between all world languages using OpenAI.
+A professional AI-powered Telegram bot that translates between all world languages using OpenAI, with voice support and per-user preferences.
 
 ## Run & Operate
 
@@ -23,30 +23,36 @@ A professional AI-powered Telegram bot that translates between all world languag
 ## Architecture decisions
 
 - Bot uses OpenAI via Replit AI Integrations (`AI_INTEGRATIONS_OPENAI_BASE_URL` + `AI_INTEGRATIONS_OPENAI_API_KEY`) — no user OpenAI key required
-- Regex-based parser handles Arabic (`إلى`), Russian (`На`), and English (`To`) target-language prefixes before falling back to auto-detect
+- Regex-based parser handles Arabic (`إلى`), Russian (`На`), and English (`To`) target-language prefixes before falling back to user preference then auto-detect
 - Auto-detect mode: non-English → translate to English; English → translate to Arabic
-- `gpt-5-mini` model used for cost-effective, high-quality translation at volume
+- `gpt-5-mini` for translation, `whisper-1` for voice transcription
 - Extended HTTPX timeouts (30s) to handle Replit network latency to Telegram API
+- UI strings (start/help/errors) served in Arabic, English, or Russian based on Telegram user `language_code`
+- Per-user state (`user_language_prefs`, `user_history`) held in-memory; resets on bot restart
 
 ## Product
 
-- `/start` — welcome message with usage examples
-- `/help` — full instructions with supported language examples
-- Explicit target: `To English: مرحبا` / `إلى العربية: Hello` / `На русский: Good morning`
-- Auto-detect: send any text, bot detects language and translates intelligently
-- Supports 100+ world languages; primary: Arabic, English, Russian
+- `/start` — multilingual welcome (Arabic/English/Russian auto-detected)
+- `/help` — full multilingual usage guide
+- `/language [name|auto]` — set or clear preferred target language per user
+- `/history` — last 5 translations in the session
+- Text translation: explicit target (`To English: مرحبا`) or auto-detect
+- Voice translation: Whisper transcription → same translation pipeline
+- All output is a strict two-line format: `Detected: X` / `Language: translation`
 
 ## User preferences
 
 - Keep code simple and production-ready in a single file
 - Use python-telegram-bot + OpenAI
 - Professional clean reply format
+- UI in Arabic, English, Russian based on user's Telegram language setting
 
 ## Gotchas
 
 - Bot runs as a console workflow ("Telegram Translator Bot"), not a web server — no port needed
 - Restart the workflow after any code changes to `bot/translator.py`
 - `AI_INTEGRATIONS_OPENAI_API_KEY` is a proxy dummy key — do not replace it
+- On restart, a brief "Conflict" error appears in logs while the old instance exits — this is normal and self-resolving
 
 ## Pointers
 

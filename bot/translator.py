@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Professional AI Translator Telegram Bot
-Supports text and voice translation between all world languages with auto-detection.
+Supports text and voice translation between all world languages.
 Primary languages: Arabic, English, Russian
 """
 
@@ -9,6 +9,7 @@ import io
 import os
 import re
 import logging
+from datetime import datetime
 from openai import OpenAI
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
@@ -25,87 +26,254 @@ OPENAI_API_KEY = os.environ["AI_INTEGRATIONS_OPENAI_API_KEY"]
 
 client = OpenAI(api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL)
 
-# Per-user preferred target language. Key: Telegram user_id, Value: language name string.
+# Per-user state
 user_language_prefs: dict[int, str] = {}
+user_history: dict[int, list[dict]] = {}
 
-TARGET_LANGUAGE_PATTERNS = [
-    # English: "To English:", "translate to Spanish:"
-    (r"^(?:translate\s+)?to\s+([a-zA-Z\u0600-\u06FF\u0400-\u04FF\u4e00-\u9fff]+(?:\s+[a-zA-Z\u0600-\u06FF\u0400-\u04FF]+)*)[\s:]+(.+)$", ""),
-    # Arabic: "إلى العربية:", "إلى الإنجليزية:"
-    (r"^إلى\s+([\u0600-\u06FF\s]+?)[\s:]+(.+)$", ""),
-    # Russian: "На русский:", "На английский:"
-    (r"^[Нн]а\s+([\u0400-\u04FF\s]+?)[\s:]+(.+)$", ""),
-]
+MAX_HISTORY = 5
 
-LANGUAGE_HELP_TEXT = """
-🌐 *Set Your Preferred Language*
+# ---------------------------------------------------------------------------
+# Multilingual UI strings
+# ---------------------------------------------------------------------------
 
-Use /language to set a default translation target — so you never have to type the language every time.
+START_TEXT = {
+    "ar": """
+👋 *مرحباً بك في المترجم الذكي!*
+
+أنا مساعدك المهني للترجمة، مدعوم بالذكاء الاصطناعي.
+
+*ترجمة نصية — حدد اللغة المستهدفة:*
+• `إلى الإنجليزية: مرحبا`
+• `To Russian: كيف حالك`
+• `На арабский: Good morning`
+
+*أو أرسل أي نص* وسأكتشف لغته تلقائياً وأترجمه.
+
+*رسائل صوتية:*
+أرسل رسالة صوتية بأي لغة — سأفهمها وأترجمها فوراً.
+
+*تعيين لغة افتراضية:*
+استخدم /language لتعيين لغتك المفضلة مرة واحدة فقط.
+
+اكتب /help للتعليمات الكاملة.
+""",
+    "ru": """
+👋 *Добро пожаловать в AI Переводчик!*
+
+Я ваш профессиональный переводческий помощник на базе ИИ.
+
+*Текстовый перевод — укажите целевой язык:*
+• `На русский: Hello`
+• `To English: مرحبا`
+• `إلى العربية: Доброе утро`
+
+*Или просто отправьте любой текст* — я определю язык и переведу автоматически.
+
+*Голосовые сообщения:*
+Отправьте голосовое сообщение на любом языке — я транскрибирую и переведу его.
+
+*Установить язык по умолчанию:*
+Используйте /language, чтобы один раз выбрать предпочтительный язык.
+
+Напишите /help для полных инструкций.
+""",
+    "en": """
+👋 *Welcome to AI Professional Translator!*
+
+I'm your professional translation assistant powered by AI.
+
+*Text — specify a target language:*
+• `To English: مرحبا`
+• `إلى العربية: Hello`
+• `На русский: Good morning`
+
+*Or just send any text* and I'll auto-detect the language and translate it.
+
+*Voice messages:*
+Send a voice message in any language — I'll transcribe and translate it instantly.
+
+*Set a default language:*
+Use /language once and I'll always translate to your preferred language.
+
+Type /help for full instructions.
+""",
+}
+
+HELP_TEXT = {
+    "ar": """
+🌐 *المترجم الذكي — دليل الاستخدام*
+
+*ترجمة نصية مع تحديد اللغة:*
+• `إلى الإنجليزية: مرحبا`
+• `إلى الروسية: كيف حالك`
+• `To Spanish: أهلاً وسهلاً`
+• `На арабский: Good morning`
+
+*ترجمة تلقائية:*
+أرسل أي نص وسأكتشف لغته وأترجمه تلقائياً.
+• النص غير الإنجليزي → يُترجم إلى الإنجليزية
+• النص الإنجليزي → يُترجم إلى العربية
+
+*رسائل صوتية:*
+أرسل رسالة صوتية بأي لغة، وسأفهمها وأترجمها فوراً.
+
+*الأوامر:*
+• /language — تعيين لغة الترجمة الافتراضية
+• /history — آخر ٥ ترجمات
+• /help — هذه الرسالة
+• /start — رسالة الترحيب
+
+*اللغات المدعومة:* العربية 🇸🇦 · الإنجليزية 🇬🇧 · الروسية 🇷🇺 وأكثر من ١٠٠ لغة أخرى.
+""",
+    "ru": """
+🌐 *AI Переводчик — Инструкция*
+
+*Перевод с указанием языка:*
+• `На русский: Hello`
+• `На английский: مرحبا`
+• `To Spanish: Доброе утро`
+• `إلى العربية: Привет`
+
+*Автоматический перевод:*
+Просто отправьте любой текст — язык определится автоматически.
+• Не английский → переводится на английский
+• Английский → переводится на арабский
+
+*Голосовые сообщения:*
+Отправьте голосовое сообщение на любом языке — я транскрибирую и переведу.
+
+*Команды:*
+• /language — установить язык по умолчанию
+• /history — последние 5 переводов
+• /help — эта инструкция
+• /start — приветственное сообщение
+
+*Поддерживаемые языки:* Арабский 🇸🇦 · Английский 🇬🇧 · Русский 🇷🇺 и более 100 других языков.
+""",
+    "en": """
+🌐 *AI Professional Translator — Guide*
+
+*Text with a target language:*
+• `To English: مرحبا`
+• `إلى العربية: Hello world`
+• `На русский: Good morning`
+• `To Spanish: こんにちは`
+
+*Auto-detect:*
+Send any text — I detect the language and translate automatically.
+• Non-English → translated to English
+• English → translated to Arabic
+
+*Voice messages:*
+Send a voice message in any language — I'll transcribe and translate it.
+
+*Commands:*
+• /language — set your preferred language
+• /history — your last 5 translations
+• /help — this guide
+• /start — welcome message
+
+*Supported languages:* Arabic 🇸🇦 · English 🇬🇧 · Russian 🇷🇺 and 100+ more.
+""",
+}
+
+LANGUAGE_HELP_TEXT = {
+    "ar": """
+🌐 *تعيين لغة الترجمة الافتراضية*
+
+استخدم /language لتعيين لغتك المفضلة مرة واحدة فقط، ولن تحتاج إلى كتابتها في كل مرة.
+
+*أمثلة:*
+• `/language Russian` — ترجم دائماً إلى الروسية
+• `/language English` — ترجم دائماً إلى الإنجليزية
+• `/language Arabic` — ترجم دائماً إلى العربية
+• `/language Spanish` — ترجم دائماً إلى الإسبانية
+• `/language auto` — العودة إلى الاكتشاف التلقائي
+
+يمكنك دائماً التجاوز بكتابة اللغة صراحةً:
+• `إلى الإسبانية: مرحبا`
+• `To French: كيف حالك`
+""",
+    "ru": """
+🌐 *Установить язык по умолчанию*
+
+Используйте /language, чтобы один раз выбрать предпочтительный язык.
+
+*Примеры:*
+• `/language Russian` — всегда переводить на русский
+• `/language English` — всегда переводить на английский
+• `/language Arabic` — всегда переводить на арабский
+• `/language Spanish` — всегда переводить на испанский
+• `/language auto` — вернуться к автоматическому определению
+
+Вы всегда можете переопределить, указав язык явно:
+• `На испанский: Привет`
+• `To French: Доброе утро`
+""",
+    "en": """
+🌐 *Set Your Default Language*
+
+Use /language to set your preferred translation target once — no need to type it every time.
 
 *Examples:*
 • `/language Russian` — always translate to Russian
 • `/language English` — always translate to English
 • `/language Arabic` — always translate to Arabic
 • `/language Spanish` — always translate to Spanish
-• `/language French` — always translate to French
+• `/language auto` — clear preference and return to auto-detect
 
-Supports any world language name.
-
-*Override anytime* by specifying the language explicitly:
+You can always override by typing the language explicitly:
 • `To Spanish: مرحبا`
-• `إلى العربية: Hello`
-• `На русский: Good morning`
+• `На русский: Hello`
+""",
+}
 
-To clear your preference and return to auto-detect, use:
-• `/language auto`
-"""
+ERROR_MESSAGES = {
+    "ar": {
+        "general": "عذراً، حدث خطأ أثناء المعالجة. الرجاء المحاولة مرة أخرى.",
+        "voice": "عذراً، لم أتمكن من معالجة رسالتك الصوتية. يرجى التحدث بوضوح والمحاولة مجدداً.",
+        "no_transcript": "لم أتمكن من فهم الرسالة الصوتية. يرجى التحدث بصوت واضح والمحاولة مرة أخرى.",
+        "no_history": "لا توجد ترجمات سابقة في هذه الجلسة بعد.",
+    },
+    "ru": {
+        "general": "Произошла ошибка при обработке. Пожалуйста, попробуйте ещё раз.",
+        "voice": "Не удалось обработать голосовое сообщение. Говорите чётко и попробуйте снова.",
+        "no_transcript": "Не удалось распознать голосовое сообщение. Говорите чётко и попробуйте снова.",
+        "no_history": "В этой сессии переводов ещё нет.",
+    },
+    "en": {
+        "general": "Sorry, something went wrong. Please try again.",
+        "voice": "Sorry, I couldn't process your voice message. Please speak clearly and try again.",
+        "no_transcript": "Couldn't transcribe the voice message. Please speak clearly and try again.",
+        "no_history": "No translations yet in this session.",
+    },
+}
 
-HELP_TEXT = """
-🌐 *AI Professional Translator*
+# ---------------------------------------------------------------------------
+# Target language patterns
+# ---------------------------------------------------------------------------
 
-I translate text and voice messages between all world languages using advanced AI.
+TARGET_LANGUAGE_PATTERNS = [
+    # English: "To English:", "translate to Spanish:", "Translate to French:"
+    r"^(?:translate\s+)?to\s+([a-zA-Z\u0600-\u06FF\u0400-\u04FF]+(?:\s+[a-zA-Z\u0600-\u06FF\u0400-\u04FF]+)?)[\s:：]+(.+)$",
+    # Arabic: "إلى العربية:", "إلى الروسية:"
+    r"^إلى\s+([\u0600-\u06FF\s]+?)[\s:：]+(.+)$",
+    # Russian: "На русский:", "На английский:", "на арабский:"
+    r"^[Нн]а\s+([\u0400-\u04FF\s]+?)[\s:：]+(.+)$",
+]
 
-*Text — specify a target language:*
-• `To English: مرحبا`
-• `إلى العربية: Hello world`
-• `На русский: Good morning`
-• `To Spanish: こんにちは`
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
-*Text — auto-detect:*
-Just send any text and I'll detect the language and translate intelligently.
-
-*Voice messages:*
-Send a voice message in any language — I'll transcribe it and translate it automatically.
-
-*Set a default language:*
-Use /language to set your preferred translation language once, and the bot will always use it.
-
-*Primary languages:* Arabic 🇸🇦 · English 🇬🇧 · Russian 🇷🇺
-*Also supports:* Spanish, French, German, Chinese, Japanese, Korean, Italian, Portuguese, Turkish, Hindi, and 100+ more.
-
-/language — Set preferred language
-/help — Show this message
-/start — Welcome message
-"""
-
-START_TEXT = """
-👋 *Welcome to AI Professional Translator!*
-
-I'm your professional translation assistant powered by AI.
-
-*Send text* with a target language:
-• `To English: مرحبا`
-• `إلى العربية: Hello`
-• `На русский: Good morning`
-
-Or just send any text and I'll auto-detect and translate it.
-
-*Send a voice message* in any language — I'll transcribe and translate it for you.
-
-*Set a default language* once with /language — so you never have to type it again.
-
-Type /help for full instructions.
-"""
+def get_lang(update: Update) -> str:
+    """Return 'ar', 'ru', or 'en' based on Telegram user language setting."""
+    code = (update.effective_user.language_code or "en").split("-")[0].lower()
+    if code == "ar":
+        return "ar"
+    if code == "ru":
+        return "ru"
+    return "en"
 
 
 def get_user_id(update: Update) -> int:
@@ -114,76 +282,84 @@ def get_user_id(update: Update) -> int:
 
 def parse_translation_request(text: str):
     """
-    Parse a message to extract an explicit target language and the text to translate.
-    Returns (target_language, text_to_translate).
-    target_language is None if no explicit target was found.
+    Extract an explicit target language and the source text.
+    Returns (target_language_or_None, text_to_translate).
     """
     text = text.strip()
-
-    for pattern, _ in TARGET_LANGUAGE_PATTERNS:
+    for pattern in TARGET_LANGUAGE_PATTERNS:
         match = re.match(pattern, text, re.IGNORECASE | re.DOTALL)
         if match:
-            lang_part = match.group(1).strip()
+            lang = match.group(1).strip()
             content = match.group(2).strip()
             if content:
-                return lang_part, content
-
+                return lang, content
     return None, text
 
 
-def transcribe_audio(audio_bytes: bytes) -> str:
-    """
-    Transcribe audio using OpenAI Whisper.
-    Telegram voice messages are OGG/Opus format, supported natively by Whisper.
-    """
-    audio_buffer = io.BytesIO(audio_bytes)
-    audio_buffer.name = "voice.ogg"
+def save_history(user_id: int, source: str, translation: str, target_lang: str) -> None:
+    """Save a translation to the user's history (max MAX_HISTORY entries)."""
+    if user_id not in user_history:
+        user_history[user_id] = []
+    user_history[user_id].insert(0, {
+        "source": source[:120],
+        "translation": translation,
+        "target_lang": target_lang or "auto",
+        "time": datetime.now().strftime("%H:%M"),
+    })
+    user_history[user_id] = user_history[user_id][:MAX_HISTORY]
 
+
+# ---------------------------------------------------------------------------
+# AI calls
+# ---------------------------------------------------------------------------
+
+def transcribe_audio(audio_bytes: bytes) -> str:
+    """Transcribe OGG/Opus audio from Telegram using OpenAI Whisper."""
+    buf = io.BytesIO(audio_bytes)
+    buf.name = "voice.ogg"
     result = client.audio.transcriptions.create(
         model="whisper-1",
-        file=audio_buffer,
+        file=buf,
         response_format="json",
     )
     return result.text.strip()
 
 
-def translate_text(target_language, text: str) -> str:
+def translate_text(target_language: str | None, text: str) -> str:
     """
     Translate text using OpenAI.
-    - If target_language is set: translate to that language.
-    - If None: auto-detect; non-English → English, English → Arabic.
-    Always returns a clean two-line structured output.
+    Output is always exactly two lines:
+        Detected: <source language>
+        <Target>: <translation>
     """
     if target_language:
         system_prompt = (
-            "You are a silent professional translator. "
-            "The user will give you a SOURCE TEXT. "
-            "Your job is to output ONLY the following two lines — nothing else:\n\n"
-            "Detected: [name of the source language]\n"
-            f"{target_language}: [the translation into {target_language}]\n\n"
-            "Rules you must never break:\n"
-            "- Do NOT include any explanation, commentary, or preamble.\n"
-            "- Do NOT repeat the source text.\n"
-            "- Do NOT output anything other than the two lines above.\n"
-            "- Do NOT include phrases like 'Here is', 'Translation:', 'Sure', 'Certainly'.\n"
-            "- The translation must be natural, accurate, and final — ready to hand to a reader."
+            "You are a silent professional translator.\n"
+            "The user sends you a SOURCE TEXT.\n"
+            "Output EXACTLY two lines — nothing else:\n\n"
+            "Detected: [source language name in English]\n"
+            f"{target_language}: [translation into {target_language}]\n\n"
+            "Hard rules:\n"
+            "• No preamble, explanation, or commentary.\n"
+            "• Do not repeat the source text.\n"
+            "• Do not add any extra lines.\n"
+            "• The translation must be natural, accurate, and reader-ready."
         )
     else:
         system_prompt = (
-            "You are a silent professional translator. "
-            "The user will give you a SOURCE TEXT. "
-            "Detect the source language. "
-            "If it is NOT English, translate it to English. "
-            "If it IS English, translate it to Arabic. "
-            "Output ONLY the following two lines — nothing else:\n\n"
-            "Detected: [name of the source language]\n"
-            "[target language name]: [the translation]\n\n"
-            "Rules you must never break:\n"
-            "- Do NOT include any explanation, commentary, or preamble.\n"
-            "- Do NOT repeat the source text.\n"
-            "- Do NOT output anything other than the two lines above.\n"
-            "- Do NOT include phrases like 'Here is', 'Translation:', 'Sure', 'Certainly'.\n"
-            "- The translation must be natural, accurate, and final — ready to hand to a reader."
+            "You are a silent professional translator.\n"
+            "The user sends you a SOURCE TEXT.\n"
+            "1. Detect its language.\n"
+            "2. If it is NOT English → translate to English.\n"
+            "   If it IS English → translate to Arabic.\n"
+            "Output EXACTLY two lines — nothing else:\n\n"
+            "Detected: [source language name in English]\n"
+            "[target language name in English]: [translation]\n\n"
+            "Hard rules:\n"
+            "• No preamble, explanation, or commentary.\n"
+            "• Do not repeat the source text.\n"
+            "• Do not add any extra lines.\n"
+            "• The translation must be natural, accurate, and reader-ready."
         )
 
     response = client.chat.completions.create(
@@ -194,112 +370,158 @@ def translate_text(target_language, text: str) -> str:
             {"role": "user", "content": text},
         ],
     )
-
     return response.choices[0].message.content.strip()
 
 
+# ---------------------------------------------------------------------------
+# Command handlers
+# ---------------------------------------------------------------------------
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(START_TEXT, parse_mode="Markdown")
+    lang = get_lang(update)
+    await update.message.reply_text(START_TEXT[lang], parse_mode="Markdown")
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(HELP_TEXT, parse_mode="Markdown")
+    lang = get_lang(update)
+    await update.message.reply_text(HELP_TEXT[lang], parse_mode="Markdown")
 
 
 async def language_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = get_user_id(update)
+    lang = get_lang(update)
 
     if not context.args:
         current = user_language_prefs.get(user_id)
         if current:
-            note = f"\n\nYour current preference: *{current}*"
+            if lang == "ar":
+                note = f"\n\n🔹 لغتك الافتراضية الحالية: *{current}*"
+            elif lang == "ru":
+                note = f"\n\n🔹 Ваш текущий язык: *{current}*"
+            else:
+                note = f"\n\n🔹 Your current preference: *{current}*"
         else:
-            note = "\n\nYou have no preference set — using auto-detect."
-        await update.message.reply_text(LANGUAGE_HELP_TEXT + note, parse_mode="Markdown")
+            if lang == "ar":
+                note = "\n\n🔹 لم تُعيَّن لغة افتراضية — يعمل الاكتشاف التلقائي."
+            elif lang == "ru":
+                note = "\n\n🔹 Язык не установлен — используется автоопределение."
+            else:
+                note = "\n\n🔹 No preference set — using auto-detect."
+        await update.message.reply_text(LANGUAGE_HELP_TEXT[lang] + note, parse_mode="Markdown")
         return
 
-    lang = " ".join(context.args).strip()
+    chosen = " ".join(context.args).strip()
 
-    if lang.lower() == "auto":
+    if chosen.lower() == "auto":
         user_language_prefs.pop(user_id, None)
-        await update.message.reply_text(
-            "✅ Preference cleared. I'll auto-detect the best translation language for each message."
-        )
+        msgs = {
+            "ar": "✅ تم مسح اللغة الافتراضية. سأكتشف أفضل لغة للترجمة تلقائياً.",
+            "ru": "✅ Настройка языка сброшена. Буду определять язык автоматически.",
+            "en": "✅ Language preference cleared. I'll auto-detect the best translation for each message.",
+        }
+        await update.message.reply_text(msgs[lang])
         logger.info(f"User {user_id} cleared language preference")
         return
 
-    user_language_prefs[user_id] = lang
-    logger.info(f"User {user_id} set language preference to: {lang}")
-    await update.message.reply_text(
-        f"✅ Default language set to *{lang}*.\n\n"
-        f"All your messages will now be translated to {lang}. "
-        f"You can still override anytime by writing `To English:` or `إلى العربية:` before your text.",
-        parse_mode="Markdown"
-    )
+    user_language_prefs[user_id] = chosen
+    logger.info(f"User {user_id} set language to: {chosen}")
 
+    msgs = {
+        "ar": f"✅ تم تعيين *{chosen}* كلغة ترجمة افتراضية.\n\nسيتم ترجمة جميع رسائلك إلى {chosen} الآن.\nيمكنك دائماً التجاوز بكتابة اللغة صراحةً.",
+        "ru": f"✅ Язык по умолчанию установлен: *{chosen}*.\n\nВсе ваши сообщения будут переводиться на {chosen}.\nВы всегда можете указать другой язык явно.",
+        "en": f"✅ Default language set to *{chosen}*.\n\nAll your messages will now be translated to {chosen}.\nYou can still override anytime by writing `To English:` or `إلى العربية:` first.",
+    }
+    await update.message.reply_text(msgs[lang], parse_mode="Markdown")
+
+
+async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = get_user_id(update)
+    lang = get_lang(update)
+    history = user_history.get(user_id, [])
+
+    if not history:
+        await update.message.reply_text(ERROR_MESSAGES[lang]["no_history"])
+        return
+
+    if lang == "ar":
+        header = f"📋 *آخر {len(history)} ترجمات:*\n"
+    elif lang == "ru":
+        header = f"📋 *Последние {len(history)} переводов:*\n"
+    else:
+        header = f"📋 *Your last {len(history)} translations:*\n"
+
+    lines = [header]
+    for i, entry in enumerate(history, 1):
+        lines.append(
+            f"\n*{i}.* `{entry['time']}` → {entry['target_lang']}\n"
+            f"_{entry['source']}_\n"
+            f"{entry['translation']}"
+        )
+
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+
+# ---------------------------------------------------------------------------
+# Message handlers
+# ---------------------------------------------------------------------------
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.message.text.strip()
-
     if not user_text:
         return
 
-    await context.bot.send_chat_action(
-        chat_id=update.effective_chat.id,
-        action="typing"
-    )
+    lang = get_lang(update)
+    user_id = get_user_id(update)
+
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
 
     try:
         explicit_target, text_to_translate = parse_translation_request(user_text)
-
-        if explicit_target:
-            target_language = explicit_target
-        else:
-            target_language = user_language_prefs.get(get_user_id(update))
+        target_language = explicit_target or user_language_prefs.get(user_id)
 
         translation = translate_text(target_language, text_to_translate)
+        save_history(user_id, text_to_translate, translation, target_language)
+
         await update.message.reply_text(translation)
 
     except Exception as e:
-        logger.error(f"Translation error: {e}")
-        await update.message.reply_text(
-            "Sorry, an error occurred while processing your translation. Please try again."
-        )
+        logger.error(f"Translation error for user {user_id}: {e}")
+        await update.message.reply_text(ERROR_MESSAGES[lang]["general"])
 
 
 async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await context.bot.send_chat_action(
-        chat_id=update.effective_chat.id,
-        action="typing"
-    )
+    lang = get_lang(update)
+    user_id = get_user_id(update)
+
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
 
     try:
-        voice = update.message.voice
-        tg_file = await context.bot.get_file(voice.file_id)
-        audio_bytes = await tg_file.download_as_bytearray()
+        tg_file = await context.bot.get_file(update.message.voice.file_id)
+        audio_bytes = bytes(await tg_file.download_as_bytearray())
 
-        transcribed = transcribe_audio(bytes(audio_bytes))
+        transcribed = transcribe_audio(audio_bytes)
 
         if not transcribed:
-            await update.message.reply_text(
-                "Could not transcribe the voice message. Please speak clearly and try again."
-            )
+            await update.message.reply_text(ERROR_MESSAGES[lang]["no_transcript"])
             return
 
-        logger.info(f"Transcribed voice: {transcribed!r}")
+        logger.info(f"Voice transcribed for user {user_id}: {transcribed!r}")
 
-        target_language = user_language_prefs.get(get_user_id(update))
+        target_language = user_language_prefs.get(user_id)
         translation = translate_text(target_language, transcribed)
+        save_history(user_id, transcribed, translation, target_language)
 
         reply = f"🎙 {transcribed}\n\n{translation}"
         await update.message.reply_text(reply)
 
     except Exception as e:
-        logger.error(f"Voice translation error: {e}")
-        await update.message.reply_text(
-            "Sorry, an error occurred while processing your voice message. Please try again."
-        )
+        logger.error(f"Voice error for user {user_id}: {e}")
+        await update.message.reply_text(ERROR_MESSAGES[lang]["voice"])
 
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
 
 def main() -> None:
     logger.info("Starting AI Translator Bot...")
@@ -317,6 +539,7 @@ def main() -> None:
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("language", language_command))
+    app.add_handler(CommandHandler("history", history_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_handler(MessageHandler(filters.VOICE, handle_voice))
 
