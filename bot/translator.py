@@ -13,11 +13,17 @@ import logging
 from datetime import datetime
 from openai import AsyncOpenAI
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
-from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    MessageHandler,
+    CallbackQueryHandler,
+    filters,
+    ContextTypes,
+)
 
 logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
@@ -47,10 +53,15 @@ QUICK_LANGS = [
 
 def quick_translate_keyboard() -> InlineKeyboardMarkup:
     """Three flag buttons for instant re-translation."""
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton(f"{flag} {lang}", callback_data=f"rt:{lang}")
-        for flag, lang in QUICK_LANGS
-    ]])
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(f"{flag} {lang}", callback_data=f"rt:{lang}")
+                for flag, lang in QUICK_LANGS
+            ]
+        ]
+    )
+
 
 # ---------------------------------------------------------------------------
 # Multilingual UI strings
@@ -286,6 +297,7 @@ TARGET_LANGUAGE_PATTERNS = [
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def get_lang(update: Update) -> str:
     """Return 'ar', 'ru', or 'en' based on Telegram user language setting."""
     code = (update.effective_user.language_code or "en").split("-")[0].lower()
@@ -320,12 +332,15 @@ def save_history(user_id: int, source: str, translation: str, target_lang: str) 
     """Save a translation to the user's history (max MAX_HISTORY entries)."""
     if user_id not in user_history:
         user_history[user_id] = []
-    user_history[user_id].insert(0, {
-        "source": source[:120],
-        "translation": translation,
-        "target_lang": target_lang or "auto",
-        "time": datetime.now().strftime("%H:%M"),
-    })
+    user_history[user_id].insert(
+        0,
+        {
+            "source": source[:120],
+            "translation": translation,
+            "target_lang": target_lang or "auto",
+            "time": datetime.now().strftime("%H:%M"),
+        },
+    )
     user_history[user_id] = user_history[user_id][:MAX_HISTORY]
 
 
@@ -333,12 +348,13 @@ def save_history(user_id: int, source: str, translation: str, target_lang: str) 
 # AI calls
 # ---------------------------------------------------------------------------
 
+
 async def transcribe_audio(audio_bytes: bytes) -> str:
     """Transcribe OGG/Opus audio from Telegram using OpenAI Whisper."""
     buf = io.BytesIO(audio_bytes)
     buf.name = "voice.ogg"
     result = await client.audio.transcriptions.create(
-        model="whisper-1",
+        model="gpt-4o-mini-transcribe",
         file=buf,
         response_format="json",
     )
@@ -380,7 +396,9 @@ async def translate_smart(user_pref_lang: str | None, raw_message: str) -> str:
     if user_pref_lang:
         fallback = f"Default target language: {user_pref_lang} (use it when no target is stated)."
     else:
-        fallback = "If no target language is stated: non-English → English, English → Arabic."
+        fallback = (
+            "If no target language is stated: non-English → English, English → Arabic."
+        )
 
     system_prompt = (
         f"You are a professional translator in a Telegram bot. {fallback}\n\n"
@@ -428,6 +446,7 @@ async def translate_smart_forced(target_lang: str, raw_message: str) -> str:
 # Command handlers
 # ---------------------------------------------------------------------------
 
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lang = get_lang(update)
     await update.message.reply_text(START_TEXT[lang], parse_mode="Markdown")
@@ -458,7 +477,9 @@ async def language_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 note = "\n\n🔹 Язык не установлен — используется автоопределение."
             else:
                 note = "\n\n🔹 No preference set — using auto-detect."
-        await update.message.reply_text(LANGUAGE_HELP_TEXT[lang] + note, parse_mode="Markdown")
+        await update.message.reply_text(
+            LANGUAGE_HELP_TEXT[lang] + note, parse_mode="Markdown"
+        )
         return
 
     chosen = " ".join(context.args).strip()
@@ -516,6 +537,7 @@ async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 # Message handlers
 # ---------------------------------------------------------------------------
 
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.message.text.strip()
     if not user_text:
@@ -541,7 +563,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             save_history(user_id, user_text, translation, user_pref)
             user_last_source[user_id] = {"text": user_text, "clean": False}
 
-        await update.message.reply_text(translation, reply_markup=quick_translate_keyboard())
+        await update.message.reply_text(
+            translation, reply_markup=quick_translate_keyboard()
+        )
 
     except Exception as e:
         logger.error(f"Translation error for user {user_id}: {e}")
@@ -581,7 +605,9 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text(ERROR_MESSAGES[lang]["voice"])
 
 
-async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def handle_callback_query(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
     """Handle inline button taps — re-translate last source into the tapped language."""
     query = update.callback_query
     await query.answer()
@@ -641,10 +667,12 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 # Main
 # ---------------------------------------------------------------------------
 
+
 def main() -> None:
     logger.info("Starting AI Translator Bot...")
 
     from telegram.request import HTTPXRequest
+
     request = HTTPXRequest(
         connection_pool_size=8,
         connect_timeout=30.0,
@@ -660,7 +688,7 @@ def main() -> None:
     app.add_handler(CommandHandler("history", history_command))
     app.add_handler(CallbackQueryHandler(handle_callback_query, pattern=r"^rt:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    app.add_handler(MessageHandler(filters.VOICE, handle_voice))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
 
     logger.info("Bot is running. Press Ctrl+C to stop.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
